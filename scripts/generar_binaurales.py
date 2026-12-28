@@ -479,10 +479,17 @@ def validate_tone(beat: float, carrier: float, duration: float, sample_rate: int
         raise SystemExit("--beat debe ser mayor que 0.")
     if carrier <= beat / 2.0:
         raise SystemExit("La portadora debe ser mayor que la mitad del batido, para que ambas frecuencias sean positivas.")
-    if duration <= 0:
-        raise SystemExit("--duration debe ser mayor que 0.")
     if sample_rate <= 0:
         raise SystemExit("--sample-rate debe ser mayor que 0.")
+    f_l, f_r = channel_frequencies(beat, carrier)
+    nyquist = sample_rate / 2.0
+    if f_l >= nyquist or f_r >= nyquist:
+        raise SystemExit(
+            f"Las frecuencias de canal deben quedar por debajo de Nyquist ({nyquist:g} Hz). "
+            f"Se pidió L {f_l:g} Hz y R {f_r:g} Hz."
+        )
+    if duration <= 0:
+        raise SystemExit("--duration debe ser mayor que 0.")
     if peak_dbfs >= 0:
         raise SystemExit("--peak-dbfs debe ser menor que 0 para evitar recorte.")
     if fade < 0:
@@ -557,7 +564,8 @@ def generate_tanda(args: argparse.Namespace) -> None:
     if args.pink_noise_db is not None:
         raise SystemExit("La tanda inicial es pura: no combines --tanda-inicial con --pink-noise-db.")
     duration = 1800.0
-    validate_tone(4.0, 200.0, duration, args.sample_rate, args.peak_dbfs, args.fade)
+    for preset in TANDA_INICIAL:
+        validate_tone(preset.beat, preset.carrier, duration, args.sample_rate, args.peak_dbfs, args.fade)
     for preset in TANDA_INICIAL:
         path = args.output_dir / preset.relpath
         f_l, f_r = channel_frequencies(preset.beat, preset.carrier)

@@ -72,8 +72,11 @@ def peak_stats(path: Path) -> tuple[int, int, float, float]:
             block = handle.read(SR * 10, dtype="int16", always_2d=True)
             if block.size == 0:
                 break
-            peak_l = max(peak_l, int(np.max(np.abs(block[:, 0]))))
-            peak_r = max(peak_r, int(np.max(np.abs(block[:, 1]))))
+            # int16 no puede representar abs(-32768); ampliar antes del valor absoluto.
+            left = block[:, 0].astype(np.int32)
+            right = block[:, 1].astype(np.int32)
+            peak_l = max(peak_l, int(np.max(np.abs(left))))
+            peak_r = max(peak_r, int(np.max(np.abs(right))))
     # soundfile lee PCM de 16 bits escalado a 32768.
     dbfs_l = 20.0 * math.log10(peak_l / 32768.0) if peak_l else float("-inf")
     dbfs_r = 20.0 * math.log10(peak_r / 32768.0) if peak_r else float("-inf")
