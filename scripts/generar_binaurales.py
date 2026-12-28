@@ -12,16 +12,23 @@ esa recurrencia. El paso dphi es constante, de modo que la frecuencia no
 deriva. Tras cada bloque la fase se reduce con módulo 2*pi para mantener
 acotado el argumento de sin().
 
+Una pista puede llevar una sola capa (--beat y --carrier) o varias capas
+simultáneas (--layer, repetible). La notación C[B] o C:B define una capa
+con portadora C y batido B: L = C - B/2, R = C + B/2. En modo multicapa
+las capas se suman con igual amplitud y la mezcla se normaliza para que
+el pico total de L y de R quede en el nivel pedido (por defecto -18 dBFS).
+
 El PCM de 16 bits se codifica en FLAC sin pérdida con el codificador de
 referencia `flac`, nivel de compresión 8 y búsqueda exhaustiva de modelo
 (`-8 -e`). La búsqueda exhaustiva mantiene el nivel 8 y deja cada pista
-de 30 minutos por debajo de 50 MB.
+pura de 30 minutos por debajo del límite de 100 MB de GitHub.
 """
 
 from __future__ import annotations
 
 import argparse
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -43,11 +50,44 @@ ALBUM_DEFAULT = "Librería binaural sintetizada"
 FLAC_COMPRESSION_LEVEL = 8
 PCM_FULL_SCALE = 32767.0
 
+LAYER_COLON = re.compile(
+    r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*:\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*$"
+)
+LAYER_BRACKET = re.compile(
+    r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*\[\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*\]\s*$"
+)
+
+
+@dataclass(frozen=True)
+class Layer:
+    carrier: float
+    beat: float
+
+    @property
+    def frequencies(self) -> tuple[float, float]:
+        return channel_frequencies(self.beat, self.carrier)
+
+    def notation(self) -> str:
+        return f"{fmt_hz(self.carrier)}[{fmt_hz(self.beat)}]"
+
 
 @dataclass(frozen=True)
 class Preset:
     beat: float
     carrier: float
+    relpath: str
+    band: str
+    title: str
+    use: str
+
+    @property
+    def layers(self) -> tuple[Layer, ...]:
+        return (Layer(self.carrier, self.beat),)
+
+
+@dataclass(frozen=True)
+class MultiPreset:
+    layers: tuple[Layer, ...]
     relpath: str
     band: str
     title: str
@@ -89,6 +129,85 @@ TANDA_INICIAL = (
     ),
 )
 
+FOCUS10_LAYERS = (
+    Layer(50.0, 0.25),
+    Layer(100.0, 1.5),
+    Layer(200.0, 4.0),
+    Layer(250.0, 4.0),
+    Layer(300.0, 4.0),
+)
+
+FOCUS12_LAYERS = FOCUS10_LAYERS + (
+    Layer(400.0, 10.0),
+    Layer(500.0, 10.0),
+    Layer(600.0, 10.0),
+)
+
+TANDA_2 = (
+    Preset(
+        beat=2.0,
+        carrier=150.0,
+        relpath="delta/2Hz_delta_portadora150_30min.flac",
+        band="Delta",
+        title="Delta 2.0 Hz — portadora 150 Hz",
+        use="Delta (sueño profundo / reposo)",
+    ),
+    Preset(
+        beat=2.5,
+        carrier=100.0,
+        relpath="delta/2.5Hz_delta_portadora100_30min.flac",
+        band="Delta",
+        title="Delta 2.5 Hz — portadora 100 Hz",
+        use="Delta (sueño profundo / reposo)",
+    ),
+    Preset(
+        beat=6.0,
+        carrier=200.0,
+        relpath="theta/6Hz_theta_portadora200_30min.flac",
+        band="Theta",
+        title="Theta 6.0 Hz — portadora 200 Hz",
+        use="Theta medio (ensoñación / Gateway)",
+    ),
+    MultiPreset(
+        layers=FOCUS10_LAYERS,
+        relpath="theta/Focus10_multicapa_30min.flac",
+        band="Theta",
+        title="Focus 10 — multicapa",
+        use="Focus 10 (cuerpo dormido, mente despierta)",
+    ),
+    MultiPreset(
+        layers=FOCUS12_LAYERS,
+        relpath="theta/Focus12_multicapa_30min.flac",
+        band="Theta",
+        title="Focus 12 — multicapa",
+        use="Focus 12 (conciencia expandida; lecho Focus 10 más Alpha)",
+    ),
+    Preset(
+        beat=8.0,
+        carrier=200.0,
+        relpath="alpha/8Hz_alpha_portadora200_30min.flac",
+        band="Alpha",
+        title="Alpha 8.0 Hz — portadora 200 Hz",
+        use="Alpha bajo (calma atenta)",
+    ),
+    Preset(
+        beat=18.0,
+        carrier=300.0,
+        relpath="beta-medio/18Hz_beta-medio_portadora300_30min.flac",
+        band="Beta medio",
+        title="Beta medio 18.0 Hz — portadora 300 Hz",
+        use="Beta medio (alerta y concentración activa)",
+    ),
+    Preset(
+        beat=40.0,
+        carrier=300.0,
+        relpath="gamma/40Hz_gamma_portadora300_30min.flac",
+        band="Gamma",
+        title="Gamma 40.0 Hz — portadora 300 Hz",
+        use="Gamma (procesamiento cognitivo)",
+    ),
+)
+
 
 def fmt_hz(value: float) -> str:
     text = f"{value:.4f}".rstrip("0").rstrip(".")
@@ -106,6 +225,18 @@ def channel_frequencies(beat: float, carrier: float) -> tuple[float, float]:
     f_l = float(np.float64(carrier) - half)
     f_r = float(np.float64(carrier) + half)
     return f_l, f_r
+
+
+def parse_layer(text: str) -> Layer:
+    match = LAYER_BRACKET.fullmatch(text) or LAYER_COLON.fullmatch(text)
+    if match is None:
+        raise argparse.ArgumentTypeError(
+            f"Capa inválida {text!r}. Usa portadora:batido o portadora[batido], "
+            "por ejemplo 200:4.0 o 50[0.25]."
+        )
+    carrier = float(match.group(1))
+    beat = float(match.group(2))
+    return Layer(carrier, beat)
 
 
 class PhaseOscillator:
@@ -195,7 +326,9 @@ def to_int16(stereo: np.ndarray) -> np.ndarray:
     return np.rint(clipped * PCM_FULL_SCALE).astype(np.int16)
 
 
-def default_comment(beat: float, carrier: float, f_l: float, f_r: float, pink_db: float | None) -> str:
+def default_comment_single(
+    beat: float, carrier: float, f_l: float, f_r: float, pink_db: float | None
+) -> str:
     noise = (
         "Sin ruido de fondo."
         if pink_db is None
@@ -210,16 +343,45 @@ def default_comment(beat: float, carrier: float, f_l: float, f_r: float, pink_db
     )
 
 
+def default_comment_layers(layers: tuple[Layer, ...], pink_db: float | None) -> str:
+    if len(layers) == 1:
+        layer = layers[0]
+        f_l, f_r = layer.frequencies
+        return default_comment_single(layer.beat, layer.carrier, f_l, f_r, pink_db)
+    noise = (
+        "Sin ruido de fondo."
+        if pink_db is None
+        else f"Cama de ruido rosa a {pink_db:.1f} dBFS RMS por canal."
+    )
+    parts = []
+    for layer in layers:
+        f_l, f_r = layer.frequencies
+        parts.append(
+            f"{layer.notation()} L {fmt_hz(f_l)} Hz R {fmt_hz(f_r)} Hz"
+        )
+    joined = "; ".join(parts)
+    return (
+        f"Señal binaural multicapa sintetizada. {len(layers)} capas simultáneas: {joined}. "
+        f"{noise} Nivel de pico aproximado -18 dBFS. "
+        "Uso con audífonos estéreo. No usar al conducir ni en caso de epilepsia o marcapasos."
+    )
+
+
+# Compatibilidad con el nombre anterior usado por la tanda inicial.
+def default_comment(beat: float, carrier: float, f_l: float, f_r: float, pink_db: float | None) -> str:
+    return default_comment_single(beat, carrier, f_l, f_r, pink_db)
+
+
 @dataclass
 class RenderSpec:
-    beat: float
-    carrier: float
+    layers: tuple[Layer, ...]
     duration: float
     sample_rate: int
     peak_dbfs: float
     fade_s: float
     pink_noise_db: float | None
     seed: int
+    tone_amp: float | None = None
 
     @property
     def n_frames(self) -> int:
@@ -235,28 +397,75 @@ class RenderSpec:
         return max(0, min(fade_n, half))
 
     @property
+    def is_multilayer(self) -> bool:
+        return len(self.layers) > 1
+
+    @property
+    def beat(self) -> float:
+        return self.layers[0].beat
+
+    @property
+    def carrier(self) -> float:
+        return self.layers[0].carrier
+
+    @property
     def frequencies(self) -> tuple[float, float]:
-        return channel_frequencies(self.beat, self.carrier)
+        return self.layers[0].frequencies
 
     @property
     def amp(self) -> float:
+        if self.tone_amp is not None:
+            return self.tone_amp
         return db_to_amp(self.peak_dbfs)
 
 
+def make_spec(
+    layers: tuple[Layer, ...],
+    duration: float,
+    sample_rate: int,
+    peak_dbfs: float,
+    fade_s: float,
+    pink_noise_db: float | None,
+    seed: int,
+    tone_amp: float | None = None,
+) -> RenderSpec:
+    if not layers:
+        raise ValueError("Hace falta al menos una capa binaural.")
+    return RenderSpec(
+        layers=layers,
+        duration=duration,
+        sample_rate=sample_rate,
+        peak_dbfs=peak_dbfs,
+        fade_s=fade_s,
+        pink_noise_db=pink_noise_db,
+        seed=seed,
+        tone_amp=tone_amp,
+    )
+
+
 def iter_stereo_float(spec: RenderSpec, noise_scales: tuple[float, float] | None):
-    f_l, f_r = spec.frequencies
-    osc_l = PhaseOscillator(f_l, spec.sample_rate)
-    osc_r = PhaseOscillator(f_r, spec.sample_rate)
+    osc_l = [PhaseOscillator(layer.frequencies[0], spec.sample_rate) for layer in spec.layers]
+    osc_r = [PhaseOscillator(layer.frequencies[1], spec.sample_rate) for layer in spec.layers]
     pink_l = PinkNoise()
     pink_r = PinkNoise()
     rng_l = np.random.default_rng(spec.seed)
     rng_r = np.random.default_rng(spec.seed + 1)
     written = 0
     n_total = spec.n_frames
+    amp = spec.amp
     while written < n_total:
         n = min(CHUNK_FRAMES, n_total - written)
-        left = osc_l.render(n) * spec.amp
-        right = osc_r.render(n) * spec.amp
+        if len(osc_l) == 1:
+            left = osc_l[0].render(n) * amp
+            right = osc_r[0].render(n) * amp
+        else:
+            left = np.zeros(n, dtype=np.float64)
+            right = np.zeros(n, dtype=np.float64)
+            for ol, orr in zip(osc_l, osc_r):
+                left += ol.render(n)
+                right += orr.render(n)
+            left *= amp
+            right *= amp
         if noise_scales is not None:
             left = left + noise_scales[0] * pink_l.generate(n, rng_l)
             right = right + noise_scales[1] * pink_r.generate(n, rng_r)
@@ -265,6 +474,47 @@ def iter_stereo_float(spec: RenderSpec, noise_scales: tuple[float, float] | None
         right *= env
         yield np.column_stack((left, right))
         written += n
+
+
+def measure_tone_peak(spec: RenderSpec) -> float:
+    """Pico absoluto de la suma de capas, con fade, sin ruido."""
+    probe = make_spec(
+        spec.layers,
+        spec.duration,
+        spec.sample_rate,
+        spec.peak_dbfs,
+        spec.fade_s,
+        None,
+        spec.seed,
+        tone_amp=1.0,
+    )
+    peak = 0.0
+    for chunk in iter_stereo_float(probe, None):
+        peak = max(peak, float(np.max(np.abs(chunk))))
+    if peak <= 0.0:
+        raise RuntimeError("La suma de capas produjo un pico nulo.")
+    return peak
+
+
+def normalize_multilayer_amp(spec: RenderSpec) -> RenderSpec:
+    peak = measure_tone_peak(spec)
+    target = db_to_amp(spec.peak_dbfs)
+    scale = target / peak
+    print(
+        f"  normalización multicapa: pico unitario {peak:.6f}, "
+        f"escala {scale:.8f} para pico {spec.peak_dbfs:.1f} dBFS.",
+        file=sys.stderr,
+    )
+    return make_spec(
+        spec.layers,
+        spec.duration,
+        spec.sample_rate,
+        spec.peak_dbfs,
+        spec.fade_s,
+        spec.pink_noise_db,
+        spec.seed,
+        tone_amp=scale,
+    )
 
 
 def measure_pink_scales(spec: RenderSpec) -> tuple[tuple[float, float], float]:
@@ -382,20 +632,25 @@ def render_file(
     fmt: str,
     tags: dict[str, str],
 ) -> None:
+    if spec.is_multilayer and spec.tone_amp is None and spec.pink_noise_db is None:
+        spec = normalize_multilayer_amp(spec)
+    elif spec.is_multilayer and spec.tone_amp is None and spec.pink_noise_db is not None:
+        spec = normalize_multilayer_amp(spec)
+
     noise_scales = None
     tone_scale = 1.0
     if spec.pink_noise_db is not None:
         noise_scales, tone_scale = measure_pink_scales(spec)
         if tone_scale != 1.0:
-            spec = RenderSpec(
-                beat=spec.beat,
-                carrier=spec.carrier,
-                duration=spec.duration,
-                sample_rate=spec.sample_rate,
-                peak_dbfs=20.0 * math.log10(spec.amp * tone_scale),
-                fade_s=spec.fade_s,
-                pink_noise_db=spec.pink_noise_db,
-                seed=spec.seed,
+            spec = make_spec(
+                spec.layers,
+                spec.duration,
+                spec.sample_rate,
+                20.0 * math.log10(spec.amp * tone_scale),
+                spec.fade_s,
+                spec.pink_noise_db,
+                spec.seed,
+                tone_amp=spec.amp * tone_scale,
             )
 
     def chunks():
@@ -433,11 +688,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Genera tonos binaurales estéreo en float64 con acumulador de fase. "
-            "FLAC se codifica sin pérdida a 16 bits."
+            "FLAC se codifica sin pérdida a 16 bits. Admite una capa (--beat/--carrier) "
+            "o varias capas simultáneas (--layer)."
         )
     )
     parser.add_argument("--beat", type=float, help="Frecuencia de batido en Hz, |f_R - f_L|.")
     parser.add_argument("--carrier", type=float, help="Portadora central en Hz, (f_L + f_R) / 2.")
+    parser.add_argument(
+        "--layer",
+        action="append",
+        type=parse_layer,
+        default=None,
+        metavar="PORTADORA:BATIDO",
+        help=(
+            "Capa binaural repetible. Formatos: 200:4.0 o 50[0.25]. "
+            "C[B] genera L = C - B/2 y R = C + B/2. No combinar con --beat/--carrier."
+        ),
+    )
     parser.add_argument("--duration", type=float, help="Duración en segundos.")
     parser.add_argument("--output", type=Path, help="Archivo de salida .flac o .wav.")
     parser.add_argument("--format", choices=("flac", "wav"), help="Formato de salida. Por defecto se infiere de la extensión.")
@@ -458,13 +725,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--tanda-inicial",
         action="store_true",
-        help="Genera las cuatro pistas puras de 30 minutos en audios/.",
+        help="Genera las cuatro pistas puras de 30 minutos de la tanda 1 en audios/.",
+    )
+    parser.add_argument(
+        "--tanda-2",
+        action="store_true",
+        help="Genera las ocho pistas puras de 30 minutos de la tanda 2 en audios/.",
     )
     parser.add_argument(
         "--output-dir",
         type=Path,
         default=ROOT / "audios",
-        help="Directorio base de --tanda-inicial. Por defecto audios/.",
+        help="Directorio base de --tanda-inicial y --tanda-2. Por defecto audios/.",
     )
     parser.add_argument(
         "--self-test",
@@ -474,20 +746,53 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def validate_tone(beat: float, carrier: float, duration: float, sample_rate: int, peak_dbfs: float, fade: float) -> None:
-    if beat <= 0:
-        raise SystemExit("--beat debe ser mayor que 0.")
-    if carrier <= beat / 2.0:
-        raise SystemExit("La portadora debe ser mayor que la mitad del batido, para que ambas frecuencias sean positivas.")
-    if sample_rate <= 0:
-        raise SystemExit("--sample-rate debe ser mayor que 0.")
-    f_l, f_r = channel_frequencies(beat, carrier)
+def validate_layer(layer: Layer, sample_rate: int) -> None:
+    if layer.beat <= 0:
+        raise SystemExit("El batido de cada capa debe ser mayor que 0.")
+    if layer.carrier <= layer.beat / 2.0:
+        raise SystemExit(
+            "La portadora de cada capa debe ser mayor que la mitad del batido, "
+            "para que ambas frecuencias sean positivas."
+        )
+    f_l, f_r = layer.frequencies
     nyquist = sample_rate / 2.0
+    if f_l <= 0.0 or f_r <= 0.0:
+        raise SystemExit(
+            f"Las frecuencias de canal deben ser positivas. "
+            f"Capa {layer.notation()}: L {f_l:g} Hz, R {f_r:g} Hz."
+        )
     if f_l >= nyquist or f_r >= nyquist:
         raise SystemExit(
             f"Las frecuencias de canal deben quedar por debajo de Nyquist ({nyquist:g} Hz). "
-            f"Se pidió L {f_l:g} Hz y R {f_r:g} Hz."
+            f"Capa {layer.notation()}: L {f_l:g} Hz, R {f_r:g} Hz."
         )
+
+
+def validate_tone(beat: float, carrier: float, duration: float, sample_rate: int, peak_dbfs: float, fade: float) -> None:
+    if sample_rate <= 0:
+        raise SystemExit("--sample-rate debe ser mayor que 0.")
+    validate_layer(Layer(carrier, beat), sample_rate)
+    if duration <= 0:
+        raise SystemExit("--duration debe ser mayor que 0.")
+    if peak_dbfs >= 0:
+        raise SystemExit("--peak-dbfs debe ser menor que 0 para evitar recorte.")
+    if fade < 0:
+        raise SystemExit("--fade no puede ser negativo.")
+
+
+def validate_layers(
+    layers: tuple[Layer, ...],
+    duration: float,
+    sample_rate: int,
+    peak_dbfs: float,
+    fade: float,
+) -> None:
+    if sample_rate <= 0:
+        raise SystemExit("--sample-rate debe ser mayor que 0.")
+    if not layers:
+        raise SystemExit("Hace falta al menos una capa.")
+    for layer in layers:
+        validate_layer(layer, sample_rate)
     if duration <= 0:
         raise SystemExit("--duration debe ser mayor que 0.")
     if peak_dbfs >= 0:
@@ -520,13 +825,27 @@ def self_test() -> None:
     print(f"self-test: error máximo frente al bucle por muestra = {err:.3e}")
     if err > 1e-9:
         raise SystemExit("El acumulador vectorial se desvía del bucle por muestra.")
+
+    parsed = parse_layer("50[0.25]")
+    if parsed.carrier != 50.0 or parsed.beat != 0.25:
+        raise SystemExit("El parseo de 50[0.25] falló.")
+    parsed = parse_layer("200:4.0")
+    if parsed.carrier != 200.0 or parsed.beat != 4.0:
+        raise SystemExit("El parseo de 200:4.0 falló.")
+    f_l, f_r = channel_frequencies(0.25, 50.0)
+    if abs(f_l - 49.875) > 1e-12 or abs(f_r - 50.125) > 1e-12:
+        raise SystemExit("El cálculo L/R de 50[0.25] falló.")
     print("self-test: ok")
 
 
-def tags_for(args: argparse.Namespace, beat: float, carrier: float) -> dict[str, str]:
-    f_l, f_r = channel_frequencies(beat, carrier)
-    title = args.title or f"Binaural {fmt_hz(beat)} Hz — portadora {fmt_hz(carrier)} Hz"
-    comment = args.comment or default_comment(beat, carrier, f_l, f_r, args.pink_noise_db)
+def tags_for_layers(args: argparse.Namespace, layers: tuple[Layer, ...]) -> dict[str, str]:
+    if len(layers) == 1:
+        layer = layers[0]
+        title = args.title or f"Binaural {fmt_hz(layer.beat)} Hz — portadora {fmt_hz(layer.carrier)} Hz"
+    else:
+        notation = ", ".join(layer.notation() for layer in layers)
+        title = args.title or f"Binaural multicapa — {notation}"
+    comment = args.comment or default_comment_layers(layers, args.pink_noise_db)
     return {
         "TITLE": title,
         "ARTIST": args.artist,
@@ -535,62 +854,103 @@ def tags_for(args: argparse.Namespace, beat: float, carrier: float) -> dict[str,
     }
 
 
+def tags_for(args: argparse.Namespace, beat: float, carrier: float) -> dict[str, str]:
+    return tags_for_layers(args, (Layer(carrier, beat),))
+
+
+def resolve_layers(args: argparse.Namespace) -> tuple[Layer, ...]:
+    if args.layer:
+        if args.beat is not None or args.carrier is not None:
+            raise SystemExit("No combines --layer con --beat/--carrier.")
+        return tuple(args.layer)
+    missing = [name for name in ("beat", "carrier") if getattr(args, name) is None]
+    if missing:
+        raise SystemExit(
+            "Faltan argumentos: indica --beat y --carrier, o una o más capas con --layer."
+        )
+    return (Layer(args.carrier, args.beat),)
+
+
 def generate_one(args: argparse.Namespace) -> None:
-    missing = [name for name in ("beat", "carrier", "duration", "output") if getattr(args, name) is None]
+    missing = [name for name in ("duration", "output") if getattr(args, name) is None]
     if missing:
         raise SystemExit("Faltan argumentos: " + ", ".join("--" + name for name in missing))
-    validate_tone(args.beat, args.carrier, args.duration, args.sample_rate, args.peak_dbfs, args.fade)
+    layers = resolve_layers(args)
+    validate_layers(layers, args.duration, args.sample_rate, args.peak_dbfs, args.fade)
     fmt = infer_format(args.output, args.format)
-    spec = RenderSpec(
-        beat=args.beat,
-        carrier=args.carrier,
-        duration=args.duration,
-        sample_rate=args.sample_rate,
-        peak_dbfs=args.peak_dbfs,
-        fade_s=args.fade,
-        pink_noise_db=args.pink_noise_db,
-        seed=args.seed,
+    spec = make_spec(
+        layers,
+        args.duration,
+        args.sample_rate,
+        args.peak_dbfs,
+        args.fade,
+        args.pink_noise_db,
+        args.seed,
     )
-    f_l, f_r = spec.frequencies
-    print(
-        f"Generando {args.output}: batido {fmt_hz(args.beat)} Hz, "
-        f"L {fmt_hz(f_l)} Hz, R {fmt_hz(f_r)} Hz, {spec.n_frames} muestras, {fmt}."
-    )
-    render_file(args.output, spec, fmt, tags_for(args, args.beat, args.carrier))
+    if len(layers) == 1:
+        f_l, f_r = layers[0].frequencies
+        print(
+            f"Generando {args.output}: batido {fmt_hz(layers[0].beat)} Hz, "
+            f"L {fmt_hz(f_l)} Hz, R {fmt_hz(f_r)} Hz, {spec.n_frames} muestras, {fmt}."
+        )
+    else:
+        desc = ", ".join(layer.notation() for layer in layers)
+        print(
+            f"Generando {args.output}: {len(layers)} capas ({desc}), "
+            f"{spec.n_frames} muestras, {fmt}."
+        )
+    render_file(args.output, spec, fmt, tags_for_layers(args, layers))
     print(f"Listo: {args.output}")
 
 
-def generate_tanda(args: argparse.Namespace) -> None:
+def preset_layers(preset: Preset | MultiPreset) -> tuple[Layer, ...]:
+    return preset.layers
+
+
+def generate_presets(args: argparse.Namespace, presets: tuple, tanda_name: str) -> None:
     if args.pink_noise_db is not None:
-        raise SystemExit("La tanda inicial es pura: no combines --tanda-inicial con --pink-noise-db.")
+        raise SystemExit(f"La {tanda_name} es pura: no combines esa opción con --pink-noise-db.")
     duration = 1800.0
-    for preset in TANDA_INICIAL:
-        validate_tone(preset.beat, preset.carrier, duration, args.sample_rate, args.peak_dbfs, args.fade)
-    for preset in TANDA_INICIAL:
+    for preset in presets:
+        validate_layers(preset_layers(preset), duration, args.sample_rate, args.peak_dbfs, args.fade)
+    for preset in presets:
         path = args.output_dir / preset.relpath
-        f_l, f_r = channel_frequencies(preset.beat, preset.carrier)
-        spec = RenderSpec(
-            beat=preset.beat,
-            carrier=preset.carrier,
-            duration=duration,
-            sample_rate=args.sample_rate,
-            peak_dbfs=args.peak_dbfs,
-            fade_s=args.fade,
-            pink_noise_db=None,
-            seed=args.seed,
+        layers = preset_layers(preset)
+        spec = make_spec(
+            layers,
+            duration,
+            args.sample_rate,
+            args.peak_dbfs,
+            args.fade,
+            None,
+            args.seed,
         )
+        comment = default_comment_layers(layers, None) + f" Uso: {preset.use}."
         tags = {
             "TITLE": preset.title,
             "ARTIST": args.artist,
             "ALBUM": args.album,
-            "COMMENT": default_comment(preset.beat, preset.carrier, f_l, f_r, None) + f" Uso: {preset.use}.",
+            "COMMENT": comment,
         }
-        print(
-            f"Generando {path}: {preset.band}, batido {fmt_hz(preset.beat)} Hz, "
-            f"L {fmt_hz(f_l)} Hz, R {fmt_hz(f_r)} Hz."
-        )
+        if len(layers) == 1:
+            f_l, f_r = layers[0].frequencies
+            print(
+                f"Generando {path}: {preset.band}, batido {fmt_hz(layers[0].beat)} Hz, "
+                f"L {fmt_hz(f_l)} Hz, R {fmt_hz(f_r)} Hz."
+            )
+        else:
+            desc = ", ".join(layer.notation() for layer in layers)
+            print(f"Generando {path}: {preset.band}, {len(layers)} capas ({desc}).")
         render_file(path, spec, "flac", tags)
         print(f"Listo: {path}")
+
+
+def generate_tanda(args: argparse.Namespace) -> None:
+    generate_presets(args, TANDA_INICIAL, "tanda inicial")
+
+
+def generate_tanda_2(args: argparse.Namespace) -> None:
+    generate_presets(args, TANDA_2, "tanda 2")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -599,8 +959,13 @@ def main(argv: list[str] | None = None) -> None:
     if args.self_test:
         self_test()
         return
+    if args.tanda_inicial and args.tanda_2:
+        raise SystemExit("Elige solo una tanda: --tanda-inicial o --tanda-2.")
     if args.tanda_inicial:
         generate_tanda(args)
+        return
+    if args.tanda_2:
+        generate_tanda_2(args)
         return
     generate_one(args)
 
