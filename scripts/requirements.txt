@@ -1,0 +1,4 @@
+# Dependencia de sistema para FLAC: codificador de referencia `flac` (incluye metaflac).
+# En Debian/Ubuntu: sudo apt install flac
+numpy>=1.26
+soundfile>=0.12
