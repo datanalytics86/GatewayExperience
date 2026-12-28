@@ -1,0 +1,38 @@
+# Bytecode y caché de Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Entornos virtuales
+.venv/
+venv/
+env/
+ENV/
+
+# Empaquetado
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# Herramientas
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.coverage
+htmlcov/
+
+# Entorno y secretos
+.env
+.env.*
+
+# Sistema
+.DS_Store
+Thumbs.db
+
+# Salidas temporales de audio no versionadas
+*.wav
+*.raw
+*.s16
