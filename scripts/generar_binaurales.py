@@ -517,6 +517,17 @@ def normalize_multilayer_amp(spec: RenderSpec) -> RenderSpec:
     )
 
 
+def tone_mix_peak(spec: RenderSpec) -> float:
+    """Pico de la mezcla de tonos, sin ruido.
+
+    En una sola capa coincide con la amplitud del oscilador. En multicapa
+    `spec.amp` es la amplitud de cada capa; el pico útil es el de la suma.
+    """
+    if not spec.is_multilayer:
+        return spec.amp
+    return measure_tone_peak(spec) * spec.amp
+
+
 def measure_pink_scales(spec: RenderSpec) -> tuple[tuple[float, float], float]:
     """Escala el ruido rosa para que su RMS por canal coincida con --pink-noise-db.
 
@@ -548,7 +559,7 @@ def measure_pink_scales(spec: RenderSpec) -> tuple[tuple[float, float], float]:
         raise RuntimeError("El generador de ruido rosa produjo RMS nulo.")
     scales = (target_rms / float(rms[0]), target_rms / float(rms[1]))
     noise_peak = max(peak[0] * scales[0], peak[1] * scales[1])
-    worst = spec.amp + noise_peak
+    worst = tone_mix_peak(spec) + noise_peak
     safety = 1.0
     if worst > 0.99:
         safety = 0.99 / worst
@@ -632,9 +643,7 @@ def render_file(
     fmt: str,
     tags: dict[str, str],
 ) -> None:
-    if spec.is_multilayer and spec.tone_amp is None and spec.pink_noise_db is None:
-        spec = normalize_multilayer_amp(spec)
-    elif spec.is_multilayer and spec.tone_amp is None and spec.pink_noise_db is not None:
+    if spec.is_multilayer and spec.tone_amp is None:
         spec = normalize_multilayer_amp(spec)
 
     noise_scales = None
@@ -642,11 +651,12 @@ def render_file(
     if spec.pink_noise_db is not None:
         noise_scales, tone_scale = measure_pink_scales(spec)
         if tone_scale != 1.0:
+            new_tone_peak = tone_mix_peak(spec) * tone_scale
             spec = make_spec(
                 spec.layers,
                 spec.duration,
                 spec.sample_rate,
-                20.0 * math.log10(spec.amp * tone_scale),
+                20.0 * math.log10(new_tone_peak),
                 spec.fade_s,
                 spec.pink_noise_db,
                 spec.seed,
